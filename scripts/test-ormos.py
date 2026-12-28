@@ -105,3 +105,125 @@ with TemporaryDirectory() as tmp:
     pages[0]["data"]["fragment"]["data"]["meta"].clear()
     run("write", "bad", records=pages, error="invalid metadata field")
     assert not (site / "bad").exists()
+
+    # With a two-page limit, IDs "a" and "g" share one English shard.
+    # "b" goes in the other. The Japanese page has its own language index.
+    documents = [
+        dict(row, id=row["source_path"][0], lang=lang)
+        for row, lang in zip(manifest, ("en", "EN", "ja"), strict=True)
+    ]
+    (site / "g.html").write_text(source.read_text().replace("Tea", "Coffee"))
+    documents.append(dict(documents[1], id="g", source_path="g.html"))
+
+    def shard(output, rows, *, cache=True):
+        args = ["shard", ".", output, "--max-pages", "2"]
+        if cache:
+            args += ["--cache", "cache", "--cache-pages"]
+        return json.loads(run(*args, records=rows))
+
+    cold = shard("cold", documents)
+    expected = ["part-en-0", "part-en-1", "part-ja-root"]
+    assert cold == {
+        "built": expected,
+        "restored": [],
+        "parsed_pages": 4,
+        "reused_pages": 0,
+    }
+    assert json.loads((site / "cold/shards.json").read_bytes()) == {
+        "en": ["/pagefind/part-en-0/", "/pagefind/part-en-1/"],
+        "ja": ["/pagefind/part-ja-root/"],
+    }
+    for name in ("pagefind.js", "pagefind-worker.js"):
+        assert (site / "cold" / name).is_file()
+
+    warm = shard("warm", documents[::-1])
+    assert warm == {
+        "built": [],
+        "restored": expected,
+        "parsed_pages": 0,
+        "reused_pages": 0,
+    }
+    assert files(site / "warm") == files(site / "cold")
+
+    # The default cache keeps only ZIPs. Dropping a language also drops its
+    # manifest entry and files even though the previous cache still exists.
+    english = [doc for doc in documents if doc["lang"] != "ja"]
+    run("shard", ".", "all", "--cache", "zips", records=documents)
+    result = json.loads(run("shard", ".", "en", "--cache", "zips", records=english))
+    assert result["built"] == [] and result["restored"] == ["part-en-root"]
+    assert not (site / "zips/records").exists()
+    assert not (site / "en/part-ja-root").exists()
+    assert list(json.loads((site / "en/shards.json").read_bytes())) == ["en"]
+
+    # A URL move, a filter change and an edit each affect the same shard.
+    source.rename(site / "moved.html")
+    documents[1]["source_path"] = "moved.html"
+    moved = shard("moved", documents)
+    assert moved["built"] == ["part-en-1"]
+    assert moved["parsed_pages"] == 1 and moved["reused_pages"] == 1
+    documents[1]["filters"] = {"year": ["1996"]}
+    assert shard("filter", documents) == moved
+    source = site / "moved.html"
+    source.write_text(source.read_text().replace("Tea", "Chai"))
+    assert shard("edit", documents) == moved
+    shard("fresh", documents[::-1], cache=False)
+    assert files(site / "edit") == files(site / "fresh")
+
+    # An addition splits only the full prefix. Removing it restores the
+    # earlier grouping, irrespective of which cache entries are available.
+    (site / "h.html").write_text(source.read_text())
+    added = [*documents, dict(documents[1], id="h", source_path="h.html")]
+    split = shard("split", added)
+    assert split["built"] == ["part-en-10", "part-en-11"]
+    assert split["restored"] == ["part-en-0", "part-ja-root"]
+    assert split["parsed_pages"] == 1 and split["reused_pages"] == 2
+    shard("removed", documents)
+    assert files(site / "removed") == files(site / "fresh")
+
+    # Corrupt caches must not change the output.
+    (site / "cache/part-en-1.zip").write_bytes(b"truncated")
+    for record in (site / "cache/records").glob("*.page"):
+        record.write_bytes(b"truncated")
+    recovered = shard("recovered", documents)
+    assert recovered["built"] == ["part-en-1"] and recovered["parsed_pages"] == 2
+    assert files(site / "recovered") == files(site / "fresh")
+
+    run("shard", ".", "cold", records=documents, error="must be empty")
+    run("shard", ".", "empty", records=[], error="empty manifest")
+    run(
+        "shard",
+        ".",
+        "same",
+        "--cache",
+        "same",
+        records=documents,
+        error="separate directories",
+    )
+    run(
+        "shard",
+        ".",
+        "bad",
+        records=[dict(documents[0], lang="ja")],
+        error="expected ja",
+    )
+    run(
+        "shard",
+        ".",
+        "bad",
+        records=[dict(documents[0], lang="../x")],
+        error="invalid language",
+    )
+    run(
+        "shard",
+        ".",
+        "bad",
+        records=[*documents, documents[0]],
+        error="duplicate source path",
+    )
+    run(
+        "shard",
+        ".",
+        "bad",
+        records=[documents[0], dict(documents[1], id="b")],
+        error="duplicate document ID",
+    )

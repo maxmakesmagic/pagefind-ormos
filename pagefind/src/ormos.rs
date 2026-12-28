@@ -24,8 +24,16 @@ pub struct ParsedPage {
     data: FossickedData,
 }
 
+impl ParsedPage {
+    /// Language from the rendered HTML, in the form used by the browser index.
+    pub fn language(&self) -> &str {
+        &self.data.language
+    }
+}
+
 /// The default Pagefind service configuration shared by all parser threads.
 pub struct Index {
+    /// Pagefind settings shared by every page in this index.
     options: SearchOptions,
 }
 
