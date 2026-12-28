@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{ensure, Context, Result};
@@ -190,38 +190,111 @@ impl Options {
             return Ok(());
         }
 
-        let index = Index::new()?;
-        let reused = AtomicUsize::new(0);
-        let records = pages
-            .par_iter()
-            .enumerate()
-            .map(|(i, member)| {
-                if let Some(page) = saved.as_ref().and_then(|s| s.read_page(i)) {
-                    reused.fetch_add(1, Ordering::Relaxed);
-                    return Ok(page);
-                }
-                let (path, html) = member.source.read(&self.site)?;
-                let page = index.parse(path, html)?;
-                ensure!(
-                    page.language() == lang,
-                    "expected {lang} in {}, found {}",
-                    member.source.source_path.display(),
-                    page.language()
-                );
-                if let Some(saved) = &saved {
-                    saved.save_page(i, &page)?;
-                }
-                Ok(page)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let reused = reused.into_inner();
+        let reused = assemble(
+            &self.site,
+            output.clone(),
+            pages,
+            saved.as_ref(),
+            Some(lang),
+        )
+        .await?;
         report.reused_pages += reused;
         report.parsed_pages += pages.len() - reused;
-        index.write(records, output.clone()).await?;
         if let Some(saved) = saved {
             saved.save(&output)?;
         }
         report.built.push(name.to_owned());
         Ok(())
     }
+}
+
+/// Parse changed pages, then pass the complete shard to Pagefind in its original order.
+async fn assemble(
+    site: &Path,
+    output: PathBuf,
+    pages: &[Member],
+    saved: Option<&cache::Shard>,
+    lang: Option<&str>,
+) -> Result<usize> {
+    let index = Index::new()?;
+    let reused = AtomicUsize::new(0);
+    let records = pages
+        .par_iter()
+        .enumerate()
+        .map(|(i, member)| {
+            if let Some(page) = saved.and_then(|s| s.read_page(i)) {
+                reused.fetch_add(1, Ordering::Relaxed);
+                return Ok(page);
+            }
+            let (path, html) = member.source.read(site)?;
+            let page = index.parse(path, html)?;
+            if let Some(lang) = lang {
+                ensure!(
+                    page.language() == lang,
+                    "expected {lang} in {}, found {}",
+                    member.source.source_path.display(),
+                    page.language()
+                );
+            }
+            if let Some(saved) = saved {
+                saved.save_page(i, &page)?;
+            }
+            Ok(page)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    index.write(records, output).await?;
+    Ok(reused.into_inner())
+}
+
+/// Page in a caller-defined shard. A stable ID lets the page move between shards.
+#[derive(Deserialize)]
+struct PlannedPage {
+    /// Use the path if the manifest omits the permanent ID.
+    id: Option<String>,
+    /// Input file and search filters.
+    #[serde(flatten)]
+    source: Source,
+}
+
+/// Cache one record per source without grouping or sorting the caller's manifest.
+pub(super) async fn build_planned(site: PathBuf, output: PathBuf, root: PathBuf) -> Result<()> {
+    let sources: Vec<PlannedPage> = serde_json::from_reader(io::stdin().lock())?;
+    ensure!(!sources.is_empty(), "empty manifest");
+    let mut seen = HashSet::new();
+    let mut paths = HashSet::new();
+    let mut pages = Vec::with_capacity(sources.len());
+    for PlannedPage { id, source } in sources {
+        relative_path(&source.source_path)?;
+        let position: [u8; 32] = if let Some(id) = id {
+            ensure!(!id.trim().is_empty(), "empty document ID");
+            Sha256::digest(id.as_bytes()).into()
+        } else {
+            Sha256::new()
+                .chain_update([0])
+                .chain_update(source.source_path.as_os_str().as_encoded_bytes())
+                .finalize()
+                .into()
+        };
+        ensure!(seen.insert(position), "duplicate document ID");
+        ensure!(
+            paths.insert(source.source_path.clone()),
+            "duplicate source path: {}",
+            source.source_path.display()
+        );
+        pages.push(Member { position, source });
+    }
+    fs::create_dir_all(&output)?;
+    ensure!(
+        output.read_dir()?.next().is_none(),
+        "output directory must be empty: {}",
+        output.display()
+    );
+    let cache = Cache::new(&root, &output, true)?;
+    let saved = cache.shard("planned", "", &site, &pages)?;
+    let reused = assemble(&site, output, &pages, Some(&saved), None).await?;
+    println!(
+        "{}",
+        serde_json::json!({"parsed_pages": pages.len()-reused, "reused_pages": reused})
+    );
+    Ok(())
 }

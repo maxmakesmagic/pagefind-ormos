@@ -4,13 +4,7 @@
 
 The executable runs on Linux x86-64 without Node.js, Rust or shared libraries. It uses Pagefind 1.6.0 for the search index and browser assets. The executable has its own version.
 
-Pin the [release](https://github.com/maxmakesmagic/pagefind-ormos/releases) and its archive checksum in the job that builds the site. The release notes include both values. Version 0.2.0 adds automatic sharding.
-
-```yaml
-env:
-  PAGEFIND_ORMOS_VERSION: '0.2.0'
-  PAGEFIND_ORMOS_SHA256: b70b018aa4baadebc5cba52d428f3afa4da9cb86bbbae616c03eec0a8f16cebc
-```
+Pin the [release](https://github.com/maxmakesmagic/pagefind-ormos/releases) and its archive checksum in the site build job. Copy `PAGEFIND_ORMOS_VERSION` and `PAGEFIND_ORMOS_SHA256` from the same release. Version 0.3.0 adds the page cache to `build`.
 
 Run these commands on the runner before the site build.
 
@@ -27,7 +21,7 @@ tar -xzf "$archive" pagefind-ormos
 
 ## Build all full-text shards
 
-A shard is an independent search index. With version 0.2.0, Ormos can pass all searchable HTML pages to one command. Omit excluded pages. Give each page its permanent Ormos document ID, the language from `<html lang>`, the path under the rendered site and the filters. Save the array as `documents.json`.
+A shard is an independent search index. Ormos can pass all searchable HTML pages to one command. Omit excluded pages. Give each page its permanent Ormos document ID, the language from `<html lang>`, the path under the rendered site and the filters. Save the array as `documents.json`.
 
 ```json
 [
@@ -72,9 +66,26 @@ The command inserts filter metadata before the first `</head>`, as Ormos does. I
 
 Use a new or empty output directory. The command fails if the input is empty, two pages have the same URL, or Pagefind indexes fewer pages than the input contains.
 
+### Save individual pages in a planned shard
+
+To reuse the parsed pages when one page changes, give each shard a cache directory outside the published site. Use the same directory on subsequent builds.
+
+```sh
+./pagefind-ormos build site output --page-cache cache/part-001 < pages.json
+```
+
+The command writes one Zstandard record for each page and prints `parsed_pages` and `reused_pages` as JSON. Each record contains the words, their positions and weights, metadata, filters, anchors and sort keys. A missing or damaged record causes Pagefind to parse the page again. Records larger than 64 MiB before compression are skipped.
+
+Each page can include two more fields.
+
+- `id` is a permanent document ID. If you omit it, Pagefind identifies the page by its path.
+- `html_sha256` is the lowercase hexadecimal SHA-256 digest of the final HTML bytes on disk, before Pagefind inserts filters. Only supply a digest from the current render. A cache hit trusts that digest and skips the file. A miss reads the file and rejects a mismatched digest. If you omit it, Pagefind reads the HTML to calculate the key.
+
+A change to the path, HTML, filters, binary or indexing settings invalidates the record. Pagefind writes the entire shard in the order of the current manifest. Omit deleted and excluded pages. Keep the finished index in a separate cache so an unchanged shard can skip the command entirely.
+
 ## Cache full-text shards in GitHub Actions
 
-The [Ormos site workflow](https://github.com/maxmakesmagic/ormos/blob/98268f23dfcb3fd96cca07788c81e581fa6800cb/.github/actions/build-site/action.yml#L47-L69) already caches one ZIP file per finished shard. Ormos still uses the Node.js driver. When you switch to this binary, keep the restore and save steps in Ormos. Use these inputs for `actions/cache/restore`.
+The [Ormos site workflow](https://github.com/maxmakesmagic/ormos/blob/98268f23dfcb3fd96cca07788c81e581fa6800cb/.github/actions/build-site/action.yml#L47-L69) already caches one ZIP file per finished shard. Keep the restore and save steps in Ormos. Use these inputs for `actions/cache/restore`.
 
 ```yaml
 with:
@@ -91,7 +102,7 @@ A new commit can reuse every shard. A template edit can change the rendered HTML
 
 ### Reuse parsed pages inside a changed shard
 
-The current Ormos workflow saves only finished shards. With `shard --cache-pages`, the binary manages the page records. If you need to manage them yourself, use `parse` and `write`.
+For planned shards, keep page records separate from the finished ZIPs. Restore only the records for a shard that needs a rebuild. Use `build --page-cache` for planned shards or `shard --cache-pages` for automatic groups. To manage the records yourself, use `parse` and `write`.
 
 ```sh
 ./pagefind-ormos parse site < pages.json > records.json
@@ -102,11 +113,11 @@ Without a site directory, `parse` reads an array of `[relative_path, html]` pair
 
 Each output record contains a schema identifier and the complete Pagefind `FossickedData` for one page. This includes word positions, ranking weights, metadata, filters, sort keys and anchors. A browser fragment alone lacks the weights.
 
-If you want to try this in Actions, store the records in the same cache directory, outside the shard ZIPs. Key each record by the release checksum, source path, rendered HTML and filters. Use only trusted records. If the schema changes, discard the old records.
+Key each record by the release checksum, source path, rendered HTML and filters. Use only trusted records. If the schema changes, discard the old records.
 
 For example, if one page changes in a 10,000-page shard, send just that page to `parse`. Combine the result with the 9,999 saved records in the current plan order. Omit deleted or excluded pages. Pass the complete array to `write` once. Pagefind assigns page numbers and rebuilds the index for the whole shard.
 
-Use `build` if you only cache finished shards. It skips the intermediate JSON and produces no reusable page records.
+Use `build` without `--page-cache` if you only cache finished shards. It skips the intermediate JSON and produces no reusable page records.
 
 ### How much time does the cache save?
 

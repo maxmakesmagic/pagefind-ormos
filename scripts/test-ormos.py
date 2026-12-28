@@ -1,5 +1,6 @@
 """Exercise the packaged binary without a site checkout or tools on PATH."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -225,5 +226,96 @@ with TemporaryDirectory() as tmp:
         ".",
         "bad",
         records=[documents[0], dict(documents[1], id="b")],
+        error="duplicate document ID",
+    )
+
+# A caller-defined shard can contain multiple languages. Its page order must
+# survive an edit, a change to a filter, and a cache miss.
+with TemporaryDirectory() as tmp:
+    site = Path(tmp)
+    fixed = [
+        {"id": "first", "source_path": "one.html", "filters": {"year": ["2001"]}},
+        {"id": "second", "source_path": "two.html", "filters": {}},
+        {"id": "third", "source_path": "ja.html", "filters": {}},
+    ]
+    for page, lang, text in zip(
+        fixed, ("en", "en", "ja"), ("Cat", "Bird", "大会の結果")
+    ):
+        (site / page["source_path"]).write_text(
+            f'<html lang="{lang}"><head></head><body><h1>{text}</h1></body></html>'
+        )
+
+    def planned(name, pages, misses):
+        report = json.loads(
+            run("build", ".", name, "--page-cache", "pages", records=pages)
+        )
+        assert report == {"parsed_pages": misses, "reused_pages": len(pages) - misses}
+        run("build", ".", name + "-fresh", records=pages)
+        assert files(site / name) == files(site / (name + "-fresh"))
+
+    planned("cold", fixed, 3)
+    planned("warm", fixed, 0)
+    planned("reordered", fixed[::-1], 0)
+    # A digest from the renderer and one calculated on disk give the same key.
+    hashed = [
+        dict(
+            p,
+            html_sha256=hashlib.sha256(
+                (site / p["source_path"]).read_bytes()
+            ).hexdigest(),
+        )
+        for p in fixed
+    ]
+    planned("digests", hashed, 0)
+    # A cache hit must not open the HTML. A miss must verify the renderer's digest.
+    (site / "one.html").unlink()
+    hit = run("build", ".", "offline", "--page-cache", "pages", records=hashed)
+    assert json.loads(hit) == {"parsed_pages": 0, "reused_pages": 3}
+    assert files(site / "offline") == files(site / "cold")
+    run(
+        "build",
+        ".",
+        "stale",
+        "--page-cache",
+        "pages",
+        records=[dict(hashed[1], html_sha256="0" * 64)],
+        error="HTML digest mismatch",
+    )
+    (site / "one.html").write_text(
+        '<html lang="en"><head></head><body>Cat and dog</body></html>'
+    )
+    hashed[0]["html_sha256"] = hashlib.sha256(
+        (site / "one.html").read_bytes()
+    ).hexdigest()
+    planned("edited", hashed, 1)
+    planned("unhashed", fixed, 0)
+    planned("deleted", fixed[1:], 0)
+    (site / "one.html").rename(site / "moved.html")
+    fixed[0]["source_path"] = "moved.html"
+    planned("moved", fixed, 1)
+    fixed[1]["filters"] = {"year": ["2002"]}
+    planned("filtered", fixed, 1)
+    damaged = next((site / "pages/records").glob("*.page"))
+    # The record starts with its checksum, then the Zstandard frame.
+    assert damaged.read_bytes()[32:36] == bytes.fromhex("28b52ffd")
+    damaged.write_bytes(damaged.read_bytes()[:37])
+    planned("damaged", fixed, 1)
+    planned("repair", fixed, 0)
+    run(
+        "build",
+        ".",
+        "overlap",
+        "--page-cache",
+        "overlap",
+        records=fixed,
+        error="separate directories",
+    )
+    run(
+        "build",
+        ".",
+        "bad",
+        "--page-cache",
+        "pages",
+        records=[fixed[0]] * 2,
         error="duplicate document ID",
     )
