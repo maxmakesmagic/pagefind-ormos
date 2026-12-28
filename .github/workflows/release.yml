@@ -3,9 +3,15 @@ name: Build pagefind-ormos
 on:
   push:
     branches: [ormos]
+    tags: ['ormos-v*']
   pull_request:
     branches: [ormos]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing signed ormos-vX.Y.Z tag to publish. Leave blank to build only.
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -13,9 +19,13 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: source
         with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
           persist-credentials: false
 
       - name: Install the static Linux toolchain
@@ -49,3 +59,54 @@ jobs:
         run: |
           printf 'Linux build: %s\n' "$LINUX_RESULT"
           [[ "$LINUX_RESULT" == success ]]
+
+  publish:
+    needs: [linux, success]
+    if: >-
+      github.repository == 'maxmakesmagic/pagefind-ormos' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && github.event.created) ||
+       (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pagefind-ormos-linux-x86_64
+
+      - name: Verify the signed tag and publish the tested archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+          COMMIT: ${{ needs.linux.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^ormos-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${TAG#ormos-v}
+          archive="pagefind-ormos-$version-x86_64-unknown-linux-musl.tar.gz"
+          checksum=$(sha256sum "$archive")
+          test "$checksum" = "$(cat "$archive.sha256")"
+
+          api="repos/$GITHUB_REPOSITORY"
+          object=$(gh api "$api/git/ref/tags/$TAG" --jq '.object.sha')
+          signed=$(gh api "$api/git/tags/$object" --jq 'select(.verification.verified and .object.type == "commit") | .object.sha')
+          test "$signed" = "$COMMIT"
+          test "$(gh api "$api/compare/$COMMIT...ormos" --jq '.merge_base_commit.sha')" = "$COMMIT"
+
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          cat > notes.md <<EOF
+          Static Linux x86-64 build with extended language support.
+
+          [Usage and caching]($url/blob/$TAG/docs/ormos.md) · [Build and tests]($url/actions/runs/$GITHUB_RUN_ID)
+
+          Pin both values in the site build job.
+
+          \`\`\`yaml
+          env:
+            PAGEFIND_ORMOS_VERSION: '$version'
+            PAGEFIND_ORMOS_SHA256: ${checksum%% *}
+          \`\`\`
+          EOF
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Pagefind for Ormos $version" --generate-notes --notes-file notes.md \
+            "$archive" "$archive.sha256"
