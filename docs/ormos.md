@@ -4,12 +4,12 @@
 
 The executable runs on Linux x86-64 without Node.js, Rust or shared libraries. It uses Pagefind 1.6.0 for the search index and browser assets. The executable has its own version.
 
-Pin the [release](https://github.com/maxmakesmagic/pagefind-ormos/releases) and its archive checksum in the job that builds the site. The example uses 0.1.0 for single shards. For automatic sharding, use a build of 0.2.0 or later and change both values.
+Pin the [release](https://github.com/maxmakesmagic/pagefind-ormos/releases) and its archive checksum in the job that builds the site. The release notes include both values. Version 0.2.0 adds automatic sharding.
 
 ```yaml
 env:
-  PAGEFIND_ORMOS_VERSION: '0.1.0'
-  PAGEFIND_ORMOS_SHA256: 78642228edf6e67290d3970d3c5f3c117e4b2a9fb77ace70c7cc0702e56a66b3
+  PAGEFIND_ORMOS_VERSION: '0.2.0'
+  PAGEFIND_ORMOS_SHA256: b70b018aa4baadebc5cba52d428f3afa4da9cb86bbbae616c03eec0a8f16cebc
 ```
 
 Run these commands on the runner before the site build.
@@ -140,22 +140,20 @@ The package script rejects a binary that needs a dynamic loader or shared librar
 
 For a new release, change `VERSION` in `pagefind/src/bin/pagefind-ormos/main.rs`. If the parser or record format changes, update `SCHEMA` in `pagefind/src/ormos.rs`. Open a pull request against `ormos`.
 
-The `linux` job builds and tests the archive with read-only repository permissions. Registry publication is disabled. The required `Success` job runs after `linux` and passes only if `linux` succeeds.
+## Publish a release
 
-After the pull request merges, check out the merged commit on `ormos`. Use the successful workflow run for the push to that branch. Create a signed tag and publish the archive with the maintainer's GitHub CLI credentials. Set `version` to the new version and `run` to the workflow run ID.
+After the pull request merges, set `version` to the new version. Sign the tag on the merged commit and push it to the fork.
 
 ```sh
 set -eu
-repo=maxmakesmagic/pagefind-ormos
+git fetch origin ormos
 tag="ormos-v${version:?}"
-archive="pagefind-ormos-$version-x86_64-unknown-linux-musl.tar.gz"
-test "$(gh api user --jq .login)" = maxmakesmagic
-test "$(gh run view "${run:?}" -R "$repo" --json headSha,conclusion --jq '.headSha + " " + .conclusion')" = "$(git rev-parse HEAD) success"
-artifacts=$(mktemp -d)
-gh run download "$run" -R "$repo" -n pagefind-ormos-linux-x86_64 -D "$artifacts"
-(cd "$artifacts" && sha256sum -c "$archive.sha256")
-git tag -s "$tag" -m "Pagefind for Ormos $version"
+git tag -s "$tag" origin/ormos -m "Pagefind for Ormos $version"
 git push origin "refs/tags/$tag"
-gh release create "$tag" -R "$repo" --verify-tag --title "Pagefind for Ormos $version" \
-  --notes "Static Linux x86-64 build for Ormos." "$artifacts/$archive" "$artifacts/$archive.sha256"
 ```
+
+The tag starts [Build pagefind-ormos](https://github.com/maxmakesmagic/pagefind-ormos/actions/workflows/release.yml). The `linux` job builds the static binary and runs the tests. The required `Success` job runs after `linux` and passes only if `linux` succeeds.
+
+Only `publish` has write access. It checks the archive checksum and makes sure that GitHub verified the signed tag. The tag must point to the tested commit on the `ormos` branch. The archive version must match the tag. GitHub Actions then publishes the archive and checksum to GitHub Releases. Registry publication stays disabled.
+
+To publish an existing signed tag that has no release, select **Run workflow** on `ormos` and enter the tag in `release_tag`. The workflow builds the tagged commit. Leave the field blank for a build without publication. Pull requests and pushes to `ormos` also run without publication.
