@@ -8,4 +8,6 @@ Download `pagefind-ormos` from [GitHub Releases](https://github.com/maxmakesmagi
 ./pagefind-ormos build site output < pages.json
 ```
 
+To let Pagefind choose the shards, pass all searchable pages to [`pagefind-ormos shard`](docs/ormos.md#build-all-full-text-shards). This command requires version 0.2.0 or later.
+
 See the [Ormos guide](docs/ormos.md) for CI installation and the input format. It also explains [how GitHub Actions caches the index](docs/ormos.md#cache-full-text-shards-in-github-actions). For the browser API, see the [Pagefind documentation](https://pagefind.app/).

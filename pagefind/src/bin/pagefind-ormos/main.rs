@@ -1,5 +1,7 @@
 //! Command-line interface for Ormos full-text search shards.
 
+mod shards;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -9,7 +11,7 @@ use anyhow::{ensure, Context, Result};
 use clap::Parser;
 use pagefind::ormos::{Index, ParsedPage};
 use rayon::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Use the same allocator as the upstream static binary.
 #[cfg(all(target_env = "musl", target_pointer_width = "64"))]
@@ -17,7 +19,7 @@ use serde::Deserialize;
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// The fork version is independent of the version in Pagefind's browser assets.
-const VERSION: &str = concat!("0.1.0 (Pagefind ", env!("CARGO_PKG_VERSION"), ", extended)");
+const VERSION: &str = concat!("0.2.0 (Pagefind ", env!("CARGO_PKG_VERSION"), ", extended)");
 
 /// Index an ordered JSON array from standard input.
 #[derive(Parser)]
@@ -40,10 +42,12 @@ enum Command {
         /// New or empty output directory.
         output: PathBuf,
     },
+    /// Build all language shards from one manifest of documents with permanent IDs.
+    Shard(shards::Options),
 }
 
 /// An HTML record from Ormos's SearchIndex.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Source {
     /// HTML file relative to the site root.
     source_path: PathBuf,
@@ -66,14 +70,14 @@ fn relative_path(path: &Path) -> Result<()> {
 
 impl Source {
     /// Match the metadata insertion and escaping in Ormos's pagefind.mjs.
-    fn read(self, site: &Path) -> Result<(PathBuf, String)> {
-        let path = self.source_path;
-        relative_path(&path)?;
-        let mut html = fs::read_to_string(site.join(&path))
+    fn read(&self, site: &Path) -> Result<(PathBuf, String)> {
+        let path = &self.source_path;
+        relative_path(path)?;
+        let mut html = fs::read_to_string(site.join(path))
             .with_context(|| format!("reading {}", path.display()))?;
         if let Some(pos) = html.find("</head>") {
             let mut meta = String::new();
-            for (name, values) in self.filters {
+            for (name, values) in &self.filters {
                 ensure!(
                     !name.is_empty()
                         && name
@@ -93,7 +97,7 @@ impl Source {
             }
             html.insert_str(pos, &meta);
         }
-        Ok((path, html))
+        Ok((path.clone(), html))
     }
 }
 
@@ -125,22 +129,23 @@ fn parse(index: &Index, site: Option<&Path>) -> Result<Vec<ParsedPage>> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let command = Command::parse();
-    let index = Index::new()?;
     match command {
         Command::Parse { site } => {
-            let pages = parse(&index, site.as_deref())?;
+            let pages = parse(&Index::new()?, site.as_deref())?;
             let mut out = BufWriter::new(io::stdout().lock());
             serde_json::to_writer(&mut out, &pages)?;
             out.flush()?;
         }
         Command::Write { output } => {
             let pages = serde_json::from_reader(io::stdin().lock())?;
-            index.write(pages, output).await?;
+            Index::new()?.write(pages, output).await?;
         }
         Command::Build { site, output } => {
+            let index = Index::new()?;
             let pages = parse(&index, Some(&site))?;
             index.write(pages, output).await?;
         }
+        Command::Shard(options) => options.run().await?,
     }
     Ok(())
 }
