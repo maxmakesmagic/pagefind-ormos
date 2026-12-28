@@ -36,3 +36,16 @@ jobs:
           name: pagefind-ormos-linux-x86_64
           path: dist/pagefind-ormos-*.tar.gz*
           if-no-files-found: error
+
+  success:
+    name: Success
+    needs: [linux]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the Linux build result
+        env:
+          LINUX_RESULT: ${{ needs.linux.result }}
+        run: |
+          printf 'Linux build: %s\n' "$LINUX_RESULT"
+          [[ "$LINUX_RESULT" == success ]]

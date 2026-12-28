@@ -8,4 +8,4 @@ Download `pagefind-ormos` from [GitHub Releases](https://github.com/maxmakesmagi
 ./pagefind-ormos build site output < pages.json
 ```
 
-See the [Ormos guide](docs/ormos.md) for the input format, CI installation, and how to save and restore parsed pages. For the browser API, see the [Pagefind documentation](https://pagefind.app/).
+See the [Ormos guide](docs/ormos.md) for CI installation and the input format. It also explains [how GitHub Actions caches the index](docs/ormos.md#cache-full-text-shards-in-github-actions). For the browser API, see the [Pagefind documentation](https://pagefind.app/).
