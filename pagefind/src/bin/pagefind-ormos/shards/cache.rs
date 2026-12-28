@@ -1,5 +1,4 @@
-//! Reuse complete indexes first. Parsed pages are optional because they are
-//! considerably larger than the final browser files.
+//! Cache finished indexes and optional compressed records for individual pages.
 
 use std::env;
 use std::fs::{self, File};
@@ -15,6 +14,9 @@ use tempfile::{tempdir_in, NamedTempFile};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 use super::Member;
+
+/// Skip unusually large cached entries and reparse their sources instead.
+const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// A private cache directory for the current site build.
 pub(super) struct Cache {
@@ -80,14 +82,22 @@ impl Cache {
         let keys = pages
             .par_iter()
             .map(|member| {
-                let path = site.join(&member.source.source_path);
-                let html =
-                    fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                // A caller that just wrote the HTML can save a second read on a hit.
+                let computed;
+                let digest = if let Some(hash) = &member.source.html_sha256 {
+                    hash
+                } else {
+                    let path = site.join(&member.source.source_path);
+                    let html =
+                        fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                    computed = hex::encode(Sha256::digest(html));
+                    &computed
+                };
                 let key: [u8; 32] = seed
                     .clone()
                     .chain_update(member.position)
                     .chain_update(serde_json::to_vec(&member.source)?)
-                    .chain_update(html)
+                    .chain_update(digest.as_bytes())
                     .finalize()
                     .into();
                 Ok(key)
@@ -164,11 +174,11 @@ impl Shard {
         Ok(())
     }
 
-    /// Bind the JSON to its inputs and detect damaged records before parsing.
-    fn checksum(key: &[u8; 32], json: &[u8]) -> [u8; 32] {
+    /// Bind the compressed record to its inputs and detect damage before decoding.
+    fn checksum(key: &[u8; 32], encoded: &[u8]) -> [u8; 32] {
         Sha256::new()
             .chain_update(key)
-            .chain_update(json)
+            .chain_update(encoded)
             .finalize()
             .into()
     }
@@ -177,20 +187,29 @@ impl Shard {
     pub(super) fn read_page(&self, i: usize) -> Option<ParsedPage> {
         let (path, key) = self.records.get(i)?;
         let bytes = fs::read(path).ok()?;
-        let (saved, json) = bytes.split_at_checked(32)?;
-        if saved != Self::checksum(key, json) {
+        let (saved, encoded) = bytes.split_at_checked(32)?;
+        if saved != Self::checksum(key, encoded) {
             return None;
         }
-        serde_json::from_slice(json).ok()
+        let size = zstd::zstd_safe::get_frame_content_size(encoded).ok()??;
+        if size > MAX_PAGE_BYTES as u64 {
+            return None;
+        }
+        let json = zstd::bulk::decompress(encoded, size as usize).ok()?;
+        serde_json::from_slice(&json).ok()
     }
 
     /// Keep at most one saved record per permanent ID.
     pub(super) fn save_page(&self, i: usize, page: &ParsedPage) -> Result<()> {
         if let Some((path, key)) = self.records.get(i) {
-            let mut temp = NamedTempFile::new_in(path.parent().context("missing record parent")?)?;
             let json = serde_json::to_vec(page)?;
-            temp.write_all(&Self::checksum(key, &json))?;
-            temp.write_all(&json)?;
+            if json.len() > MAX_PAGE_BYTES {
+                return Ok(());
+            }
+            let encoded = zstd::bulk::compress(&json, 1)?;
+            let mut temp = NamedTempFile::new_in(path.parent().context("missing record parent")?)?;
+            temp.write_all(&Self::checksum(key, &encoded))?;
+            temp.write_all(&encoded)?;
             temp.persist(path)?;
         }
         Ok(())

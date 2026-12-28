@@ -12,6 +12,7 @@ use clap::Parser;
 use pagefind::ormos::{Index, ParsedPage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Use the same allocator as the upstream static binary.
 #[cfg(all(target_env = "musl", target_pointer_width = "64"))]
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// The fork version is independent of the version in Pagefind's browser assets.
-const VERSION: &str = concat!("0.2.0 (Pagefind ", env!("CARGO_PKG_VERSION"), ", extended)");
+const VERSION: &str = concat!("0.3.0 (Pagefind ", env!("CARGO_PKG_VERSION"), ", extended)");
 
 /// Index an ordered JSON array from standard input.
 #[derive(Parser)]
@@ -41,6 +42,9 @@ enum Command {
         site: PathBuf,
         /// New or empty output directory.
         output: PathBuf,
+        /// Save individual parsed pages while the caller manages the finished shards.
+        #[arg(long)]
+        page_cache: Option<PathBuf>,
     },
     /// Build all language shards from one manifest of documents with permanent IDs.
     Shard(shards::Options),
@@ -51,6 +55,10 @@ enum Command {
 struct Source {
     /// HTML file relative to the site root.
     source_path: PathBuf,
+    /// Digest of the final HTML before filter insertion, supplied by the renderer.
+    /// The cache key includes this separately so callers can omit it.
+    #[serde(skip_serializing)]
+    html_sha256: Option<String>,
     /// Values for each filter in the order supplied by Ormos.
     filters: BTreeMap<String, Vec<String>>,
 }
@@ -75,6 +83,13 @@ impl Source {
         relative_path(path)?;
         let mut html = fs::read_to_string(site.join(path))
             .with_context(|| format!("reading {}", path.display()))?;
+        if let Some(expected) = &self.html_sha256 {
+            ensure!(
+                *expected == hex::encode(Sha256::digest(html.as_bytes())),
+                "HTML digest mismatch for {}",
+                path.display()
+            );
+        }
         if let Some(pos) = html.find("</head>") {
             let mut meta = String::new();
             for (name, values) in &self.filters {
@@ -140,10 +155,18 @@ async fn main() -> Result<()> {
             let pages = serde_json::from_reader(io::stdin().lock())?;
             Index::new()?.write(pages, output).await?;
         }
-        Command::Build { site, output } => {
-            let index = Index::new()?;
-            let pages = parse(&index, Some(&site))?;
-            index.write(pages, output).await?;
+        Command::Build {
+            site,
+            output,
+            page_cache,
+        } => {
+            if let Some(directory) = page_cache {
+                shards::build_planned(site, output, directory).await?;
+            } else {
+                let index = Index::new()?;
+                let pages = parse(&index, Some(&site))?;
+                index.write(pages, output).await?;
+            }
         }
         Command::Shard(options) => options.run().await?,
     }
