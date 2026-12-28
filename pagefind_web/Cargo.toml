@@ -1,5 +1,6 @@
 [package]
 name = "pagefind_web"
+publish = false
 version = "0.0.0"
 edition = "2021"
 description = "WebAssembly search implementation for Pagefind"

@@ -1,11 +1,17 @@
 [package]
 name = "pagefind"
-version = "0.0.0"
+version = "1.6.0"
+publish = false
+default-run = "pagefind"
 edition = "2021"
 include = ["/src", "/vendor", "/features", "/tests"]
 description = "Implement search on any static website."
 license = "MIT"
 repository = "https://github.com/Pagefind/pagefind"
+
+[[bin]]
+name = "pagefind-ormos"
+required-features = ["extended"]
 
 [dependencies]
 anyhow = "1.0"
@@ -16,6 +22,7 @@ futures = "0.3"
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "fs",
+    "io-util",
     "time",
     "macros",
     "sync",

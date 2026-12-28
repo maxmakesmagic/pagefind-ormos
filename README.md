@@ -1,5 +1,11 @@
-# Pagefind
+# Pagefind for Ormos
 
-Pagefind is a fully static search library that aims to perform well on large sites, while using as little of your users’ bandwidth as possible, and without hosting any infrastructure.
+This [Pagefind 1.6.0](https://github.com/Pagefind/pagefind/tree/v1.6.0) fork builds full-text search indexes for [Ormos](https://github.com/maxmakesmagic/ormos). The static Linux x86-64 executable includes multilingual segmentation and the browser assets.
 
-The full documentation on using Pagefind can be found at https://pagefind.app/.
+Download `pagefind-ormos` from [GitHub Releases](https://github.com/maxmakesmagic/pagefind-ormos/releases). To index one shard, pass the rendered site, an empty output directory and Ormos's ordered list of pages.
+
+```sh
+./pagefind-ormos build site output < pages.json
+```
+
+See the [Ormos guide](docs/ormos.md) for the input format, CI installation, and how to save and restore parsed pages. For the browser API, see the [Pagefind documentation](https://pagefind.app/).

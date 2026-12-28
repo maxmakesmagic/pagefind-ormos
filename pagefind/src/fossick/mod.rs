@@ -7,6 +7,7 @@ use pagefind_stem::{Algorithm, Stemmer};
 use path_slash::PathExt as _;
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use regex::Regex;
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::io::Error;
@@ -34,27 +35,41 @@ lazy_static! {
 pub mod parser;
 mod splitting;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FossickedWord {
     pub position: u32,
     pub weight: u8,
     /// The original word before diacritic normalization, if it differs from the normalized form.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub original_word: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetaFossickedWord {
     pub field_id: u16,
     pub position: u32,
     /// The original word before diacritic normalization, if it differs from the normalized form.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub original_word: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+/// Sort keys only when encoding a record. The parser still uses hash maps.
+fn sorted_words<S: Serializer, T: Serialize>(
+    words: &HashMap<String, Vec<T>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut entries: Vec<_> = words.iter().collect();
+    entries.sort_unstable_by_key(|(word, _)| *word);
+    serializer.collect_map(entries)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FossickedData {
     pub url: String,
     pub fragment: PageFragment,
+    #[serde(serialize_with = "sorted_words")]
     pub word_data: HashMap<String, Vec<FossickedWord>>,
+    #[serde(serialize_with = "sorted_words")]
     pub meta_word_data: HashMap<String, Vec<MetaFossickedWord>>,
     pub sort: BTreeMap<String, String>,
     pub has_custom_body: bool,

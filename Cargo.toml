@@ -8,3 +8,8 @@ resolver = "2"
 opt-level = "s"
 lto = true
 strip = true
+
+# Ormos builds large shards on CI runners. Optimize the indexer for speed.
+[profile.ormos]
+inherits = "release"
+opt-level = 3
